@@ -61,6 +61,10 @@ repo. It is an unofficial new player save and is project-authored, not TinyCo's.
 `install.py` only checks it against the manifest. The server re-reads it
 whenever it changes on disk, so it can be edited or replaced.
 
+`data/secret` is the key the salts are signed with, written on first start.
+Each row in `data/users.json` carries its own `secret`, the value the client
+sends back as `sk` on every login. Deleting either issues a new one.
+
 | Flag | Effect |
 | --- | --- |
 | `--jobs N` | parallel downloads (default 8) |

@@ -4,6 +4,7 @@
  * A users table plus a bounded per-user save history, rather than a flat
  * one-file-per-player layout.
  */
+import { randomBytes } from "node:crypto";
 import {
   existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync,
   statSync, writeFileSync,
@@ -13,6 +14,7 @@ import { inflateSync } from "node:zlib";
 import { md5 } from "./codec.js";
 
 const USERS_FILE = "data/users.json";
+const SECRET_FILE = "data/secret";
 const SAVES_DIR = "data/saves";
 const TEMPLATE_FILE = "data/saves/default_save.pb";
 const SAVE_HISTORY = 10;          // newest N kept per user
@@ -24,6 +26,7 @@ export interface UserRecord {
   saveId: string | null;
   lastSeen: string;
   lastIp: string;
+  secret?: string;                // the client's `sk`, minted on first sight
 }
 
 /** Filename-safe on Windows: no colons, so not a bare ISO timestamp. */
@@ -54,14 +57,28 @@ export function writeAtomic(path: string, data: Buffer | string): void {
   renameSync(tmp, path);
 }
 
+/** Key the salts are signed with, generated once. */
+function loadSecret(root: string): string {
+  const path = join(root, SECRET_FILE);
+  if (existsSync(path)) {
+    const saved = readFileSync(path, "utf8").trim();
+    if (saved) return saved;
+  }
+  const secret = randomBytes(32).toString("hex");
+  writeAtomic(path, secret);
+  return secret;
+}
+
 export class Store {
   readonly users = new Map<string, UserRecord>();
+  readonly secret: string;
   private timer: NodeJS.Timeout | null = null;
   private counter = 0;
   private template: Buffer = Buffer.alloc(0);
   private templateStamp = "";
 
   constructor(private readonly root: string) {
+    this.secret = loadSecret(root);
     const path = join(root, USERS_FILE);
     if (!existsSync(path)) return;
     // A truncated or hand-edited table must not take the server down with a
@@ -88,6 +105,17 @@ export class Store {
     this.users.set(userId, rec);
     this.markDirty();
     return rec;
+  }
+
+  /** The player's login secret. Minted once: a fresh one would match anything. */
+  secretFor(userId: string): string {
+    const rec = this.users.get(userId) ?? {
+      banned: false, saveId: null, lastSeen: "", lastIp: "",
+    };
+    rec.secret ??= randomBytes(16).toString("hex");
+    this.users.set(userId, rec);
+    this.markDirty();
+    return rec.secret;
   }
 
   /**

@@ -1,22 +1,25 @@
 import { serve, type ServerType } from "@hono/node-server";
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { gunzipSync } from "node:zlib";
+import { handleAction } from "../src/actions.js";
 import { createApp } from "../src/app.js";
 import { Cdn } from "../src/cdn.js";
-import { checksum, encodeRequest, etagFor, percentEncode } from "../src/codec.js";
+import { checksum, encodeRequest, etagFor, md5, percentEncode } from "../src/codec.js";
 import { Store } from "../src/store.js";
 
 let server: ServerType;
 let base: string;
+let store: Store;
 
 before(async () => {
   const root = mkdtempSync(join(tmpdir(), "fwot-srv-"));
-  const store = new Store(root);
+  store = new Store(root);
   const cdn = new Cdn(root, { servers: [], cache: false });
   const app = createApp({ store, gameConfig: null, cdn, verbose: false });
   server = serve({ fetch: app.fetch, port: 0 });     // never 8080 or 8090
@@ -48,6 +51,68 @@ async function post(
   const text = raw.toString("utf8");
   return { res, text, json: JSON.parse(text) as Reply };
 }
+
+test("a login without the player's secret takes the whole batch down", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const ident = { player_id: "sk-player" };
+  const secret = (handleAction("getOrCreatePlayerId", ident, {}, { store, gameConfig: null }) as
+    Record<string, string>)["s"]!;
+  const pid = md5("sk-player");
+
+  const ok = await post({ player_id: pid, data: [["login", { sk: secret, fbt: "" }]] });
+  assert.equal(ok.res.status, 200);
+
+  // The save rides along, so it must not be served either.
+  const refused = await fetch(`${base}/tapservice/api/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: encodeRequest({
+      player_id: pid,
+      data: [["login", { sk: "stolen", fbt: "" }], ["getGameStatePB", {}]],
+    }),
+  });
+  assert.equal(refused.status, 403);
+  assert.equal(await refused.text(), "");
+});
+
+test("the auth block's salt is checked, and saveV3's version string is not", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  // A junk save warns on its own; only the salt lines matter here.
+  const salts = () => warn.mock.calls
+    .map((c) => String(c.arguments[0]))
+    .filter((line) => line.includes("salt"));
+  const good = (handleAction("getSalt", {}, {}, { store, gameConfig: null }) as
+    Record<string, string>)["signed_salt"]!;
+  await post({
+    player_id: "p1",
+    data: [
+      ["config", {}, { salt: good, signature: "" }],
+      ["saveV3", "p:junk", "2.1.0.0\n", true, "cks", {}],
+    ],
+  });
+  assert.deepEqual(salts(), []);
+
+  const forged = await fetch(`${base}/tapservice/api/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: encodeRequest({
+      player_id: "p1",
+      data: [["config", {}, { salt: "[1, \"x\"].forged", signature: "" }]],
+    }),
+  });
+  assert.equal(forged.status, 403);
+  assert.match(salts()[0]!, /salt config:bad signature/);
+
+  // Ours, but stale: warned about and still served, until the TTL is tested.
+  const token = JSON.stringify([Date.now() / 1000 - 48 * 60 * 60, "x".repeat(32)]);
+  const stale = `${token}.${createHmac("sha1", store.secret).update(token).digest("base64url")}`;
+  const old = await post({
+    player_id: "p1",
+    data: [["config", {}, { salt: stale, signature: "" }]],
+  });
+  assert.equal(old.res.status, 200);
+  assert.match(salts()[1]!, /salt config:expired/);
+});
 
 test("response[i] answers data[i] for a multi-action POST", async () => {
   const { json } = await post({

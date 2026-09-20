@@ -103,7 +103,7 @@ test("a traversing player_id cannot escape the save tree", () => {
     assert.equal(store.storeSave(id, blob("escape")), true, id);
   }
   // Everything landed under data/saves, and nothing leaked into data/.
-  assert.deepEqual(readdirSync(join(dir, "data")).sort(), ["saves"]);
+  assert.deepEqual(readdirSync(join(dir, "data")).sort(), ["saves", "secret"]);
   for (const name of readdirSync(join(dir, "data", "saves"))) {
     assert.match(name, /^[A-Za-z0-9_-]{1,64}$/);
   }

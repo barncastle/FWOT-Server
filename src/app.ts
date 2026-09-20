@@ -5,7 +5,9 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import { Hono, type Context } from "hono";
 import { promisify } from "node:util";
 import { gzip as gzipCb } from "node:zlib";
-import { handleAction, RawJson, type ActionContext, type GameConfig } from "./actions.js";
+import {
+  checkSalt, handleAction, loginOk, RawJson, type ActionContext, type GameConfig,
+} from "./actions.js";
 import type { Cdn } from "./cdn.js";
 import { checksum, decodeRequest, etagFor } from "./codec.js";
 import { bodyCap, RateLimiter } from "./limits.js";
@@ -22,7 +24,18 @@ export interface AppDeps {
   now?: () => number;
 }
 
-type Call = [string, unknown];
+type Call = [string, unknown, string | null];
+
+/**
+ * The signed salt the client echoes back, or null -- saveV3's third element is
+ * a version string, not an auth block.
+ */
+function saltOf(item: unknown[]): string | null {
+  const auth = item[2];
+  if (auth === null || typeof auth !== "object" || Array.isArray(auth)) return null;
+  const salt = (auth as Record<string, unknown>)["salt"];
+  return typeof salt === "string" && salt ? salt : null;
+}
 
 /**
  * `data` is authoritative: response[i] answers data[i]. Fall back on the RPC
@@ -37,12 +50,12 @@ function callsFrom(envelope: Record<string, unknown> | null, rpc: string): Call[
       // shift every later reply one place and pair each action with the wrong
       // answer; an unnamed call falls through to {} + success.
       calls.push(Array.isArray(item) && item.length > 0
-        ? [String(item[0]), item.length > 1 ? item[1] : {}]
-        : ["", {}]);
+        ? [String(item[0]), item.length > 1 ? item[1] : {}, saltOf(item)]
+        : ["", {}, null]);
     }
   }
   if (calls.length > 0) return calls;
-  return rpc.split(/[,\s]+/).filter(Boolean).map((a): Call => [a, {}]);
+  return rpc.split(/[,\s]+/).filter(Boolean).map((a): Call => [a, {}, null]);
 }
 
 function shape(entry: unknown): string {
@@ -69,6 +82,29 @@ export function createApp(deps: AppDeps): Hono {
     const playerId = envelope?.["player_id"];
     if (typeof playerId === "string" && playerId) deps.store.touch(playerId, ip);
 
+    // A forged salt is refused. An expired one only warns: no real client has
+    // held one long enough to reach the TTL, so that branch is still untested.
+    let saltsOk = 0;
+    const saltsBad: string[] = [];
+    for (const [name, , salt] of calls) {
+      if (salt === null) continue;
+      const reason = checkSalt(salt, deps.store.secret);
+      if (reason) saltsBad.push(`${name}:${reason}`);
+      else saltsOk++;
+    }
+    if (saltsBad.length > 0) {
+      console.warn(`[/tapservice/api/] salt ${saltsBad.join(", ")}`);
+      if (saltsBad.some((b) => !b.endsWith(":expired"))) return c.text("", 403);
+    }
+
+    // The save rides in this same batch, so a bad login refuses all of it.
+    for (const [name, params] of calls) {
+      if (name === "login" && !loginOk(params, String(playerId), deps.store)) {
+        console.warn(`[/tapservice/api/] login REFUSED for ${String(playerId)}`);
+        return c.text("", 403);
+      }
+    }
+
     // An element is whatever its action returns -- an object, an ARRAY
     // (getClientMessageQueue is []), or null (logout). Only objects get a
     // default `success`.
@@ -90,7 +126,8 @@ export function createApp(deps: AppDeps): Hono {
       const shapes = calls.map(([n], i) => `${n}:${shape(entries[i])}`).join(", ");
       console.log(
         `POST /tapservice/api/ RPC=${rpc || "(none)"} ` +
-        `checksum=${checksumOk ? "ok" : "MISMATCH"} -> ${shapes} ` +
+        `checksum=${checksumOk ? "ok" : "MISMATCH"} ` +
+        `salts=${saltsOk}ok/${saltsBad.length}bad -> ${shapes} ` +
         `${Date.now() - started}ms`,
       );
     }

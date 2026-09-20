@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { deflateSync } from "node:zlib";
-import { handleAction, playerFor, RawJson, type ActionContext, type GameConfig } from "../src/actions.js";
+import {
+  checkSalt, handleAction, loginOk, playerFor, RawJson,
+  type ActionContext, type GameConfig,
+} from "../src/actions.js";
 import { decodePbuf, md5 } from "../src/codec.js";
 import { Store } from "../src/store.js";
 
@@ -18,7 +21,7 @@ const ENV = { player_id: "abc123" };
 const TABLE: { name: string; keys: string[] | null }[] = [
   { name: "getSalt", keys: ["salt", "signed_salt", "success"] },
   { name: "getOrCreatePlayerIdAndSalt", keys: ["salt", "signed_salt", "success"] },
-  { name: "getOrCreatePlayerId", keys: ["community_id", "env", "human_id", "player_id", "success"] },
+  { name: "getOrCreatePlayerId", keys: ["community_id", "env", "human_id", "player_id", "s", "success"] },
   { name: "login", keys: ["device_flags"] },
   { name: "getGameStatePB", keys: ["initial", "save_version", "saved_game_pbuf", "time_slept"] },
   { name: "saveV3", keys: ["success"] },
@@ -62,6 +65,28 @@ test("getOrCreatePlayerId has a null human_id and env prod", () => {
   assert.equal(out["community_id"], md5("abc123").slice(0, 12));
 });
 
+test("the login secret is minted once and stays put", () => {
+  const c = ctx();
+  const first = (handleAction("getOrCreatePlayerId", ENV, {}, c) as Record<string, string>)["s"]!;
+  assert.match(first, /^[0-9a-f]{32}$/);
+  const again = (handleAction("getOrCreatePlayerId", ENV, {}, c) as Record<string, string>)["s"];
+  assert.equal(again, first);
+  assert.equal(c.store.users.get(md5(ENV.player_id))?.secret, first);
+});
+
+test("a login passes only with the secret minted for that player", () => {
+  const c = ctx();
+  const secret = (handleAction("getOrCreatePlayerId", ENV, {}, c) as Record<string, string>)["s"]!;
+  const pid = md5(ENV.player_id);
+
+  assert.equal(loginOk({ sk: secret, fbt: "" }, pid, c.store), true);
+  assert.equal(loginOk({ sk: "not it", fbt: "" }, pid, c.store), false);
+  assert.equal(loginOk({ sk: "", fbt: "" }, pid, c.store), false);
+  assert.equal(loginOk("junk", pid, c.store), false);
+  // Nobody has been handed a secret for this one yet.
+  assert.equal(loginOk({ sk: "" }, "a stranger", c.store), true);
+});
+
 test("getSalt signs a well-formed [time, salt].sig token", () => {
   const out = handleAction("getSalt", ENV, {}, ctx()) as Record<string, string>;
   assert.match(out["salt"]!, /^[0-9a-f]{32}$/);
@@ -71,6 +96,17 @@ test("getSalt signs a well-formed [time, salt].sig token", () => {
   const cut = signed.lastIndexOf(".");
   assert.ok(signed.slice(cut + 1).length > 0);
   assert.deepEqual((JSON.parse(signed.slice(0, cut)) as unknown[])[1], out["salt"]);
+});
+
+test("a salt we minted verifies, and a tampered or stale one does not", () => {
+  const c = ctx();
+  const signed = (handleAction("getSalt", ENV, {}, c) as Record<string, string>)["signed_salt"]!;
+  assert.equal(checkSalt(signed, c.store.secret), null);
+  assert.equal(checkSalt(signed, "someone else's key"), "bad signature");
+  assert.equal(checkSalt(signed + "x", c.store.secret), "bad signature");
+  assert.equal(checkSalt("no dot here", c.store.secret), "malformed");
+  const ts = (JSON.parse(signed.slice(0, signed.lastIndexOf("."))) as number[])[0]!;
+  assert.equal(checkSalt(signed, c.store.secret, ts + 25 * 60 * 60), "expired");
 });
 
 test("getGameStatePB values are strings, and a new player is initial True", () => {

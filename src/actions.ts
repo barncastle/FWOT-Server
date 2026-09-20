@@ -2,7 +2,7 @@
  * One handler per RPC action. The reply shapes are exactly what the client
  * parses -- do not "improve" them.
  */
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { encodePbuf, md5, saveChecksum } from "./codec.js";
 import type { Store } from "./store.js";
 
@@ -40,6 +40,36 @@ export function playerFor(envelope: Envelope, params: Envelope): string {
   return md5(String(ident)).slice(0, 16);
 }
 
+const SALT_TTL_S = 24 * 60 * 60;
+
+function signSalt(token: string, secret: string): string {
+  return `${token}.${createHmac("sha1", secret).update(token).digest("base64url")}`;
+}
+
+/** Whether a login carries this player's secret. None on file, nothing to prove. */
+export function loginOk(params: unknown, playerId: string, store: Store): boolean {
+  const known = store.users.get(playerId)?.secret;
+  if (known === undefined) return true;
+  const sent = (params !== null && typeof params === "object")
+    ? (params as Envelope)["sk"] : undefined;
+  return sent === known;
+}
+
+/**
+ * Why a signed salt is not one of ours, or null when it is. Catches a forged
+ * or stale one, not the wrong player: getSalt mints for any id it is asked.
+ */
+export function checkSalt(signed: string, secret: string, now = Date.now() / 1000): string | null {
+  const dot = signed.lastIndexOf(".");
+  if (dot < 0) return "malformed";
+  const token = signed.slice(0, dot);
+  if (signSalt(token, secret) !== signed) return "bad signature";
+  let parsed: unknown;
+  try { parsed = JSON.parse(token); } catch { return "malformed"; }
+  if (!Array.isArray(parsed) || typeof parsed[0] !== "number") return "malformed";
+  return now - parsed[0] > SALT_TTL_S ? "expired" : null;
+}
+
 export function handleAction(
   name: string,
   envelope: Envelope,
@@ -58,13 +88,11 @@ export function handleAction(
     //   salt        "<32 hex>"
     //   signed_salt "[<unix float>, \"<salt>\"].<base64url sig>"
     // The client echoes signed_salt back verbatim as the `salt` member of the
-    // auth block on later calls, so the signature only has to be well-formed,
-    // not verifiable by us.
+    // auth block on later calls, where checkSalt verifies the signature.
     const now = Date.now() / 1000;
     const salt = md5(`${playerId}:${now}`);
     const token = JSON.stringify([now, salt]);
-    const sig = createHash("sha1").update(token + salt).digest("base64url");
-    return { signed_salt: `${token}.${sig}`, salt, success: true };
+    return { signed_salt: signSalt(token, ctx.store.secret), salt, success: true };
   }
 
   if (name === "getOrCreatePlayerId") {
@@ -76,6 +104,8 @@ export function handleAction(
       human_id: null,
       env: "prod",
       community_id: pid.slice(0, 12),
+      // `s` is the login secret.
+      s: ctx.store.secretFor(pid),
       success: true,
     };
   }
