@@ -27,6 +27,7 @@ export interface UserRecord {
   lastSeen: string;
   lastIp: string;
   secret?: string;                // the client's `sk`, minted on first sight
+  session?: string;               // the session the last proven login arrived on
 }
 
 /** Filename-safe on Windows: no colons, so not a bare ISO timestamp. */
@@ -105,6 +106,20 @@ export class Store {
     this.users.set(userId, rec);
     this.markDirty();
     return rec;
+  }
+
+  /** Remember the session a proven login arrived on, replacing the last. */
+  bindSession(userId: string, session: string): void {
+    const rec = this.users.get(userId);
+    if (!rec || !session) return;
+    rec.session = session;
+    this.markDirty();
+  }
+
+  /** Whether a login has been seen on this session. None bound, nothing to check. */
+  sessionKnown(userId: string, session: string): boolean {
+    const bound = this.users.get(userId)?.session;
+    return bound === undefined || bound === session;
   }
 
   /** The player's login secret. Minted once: a fresh one would match anything. */

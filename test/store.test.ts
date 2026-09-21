@@ -175,3 +175,18 @@ test("prune never deletes the save the user record points at", () => {
   assert.ok(existsSync(join(saveDir, `${saveId}.pb`)), "the live save survived");
   assert.deepEqual(store.loadSave("p1"), Buffer.from("live"));
 });
+
+test("the bound session is replaced by the newest login", () => {
+  const store = new Store(root());
+  store.secretFor("p1");
+  assert.equal(store.sessionKnown("p1", "anything"), true);  // none bound yet
+
+  store.bindSession("p1", "first");
+  assert.equal(store.sessionKnown("p1", "first"), true);
+  assert.equal(store.sessionKnown("p1", "other"), false);
+
+  store.bindSession("p1", "second");
+  assert.equal(store.sessionKnown("p1", "first"), false);    // one instance only
+  store.bindSession("p1", "");
+  assert.equal(store.users.get("p1")!.session, "second");
+});

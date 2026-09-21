@@ -75,6 +75,47 @@ test("a login without the player's secret takes the whole batch down", async (t)
   assert.equal(await refused.text(), "");
 });
 
+// Its own server: these requests would otherwise eat the shared rate limit.
+test("a save is only answered on a session some login proved", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const root = mkdtempSync(join(tmpdir(), "fwot-sess-"));
+  const own = new Store(root);
+  const app = createApp({
+    store: own, gameConfig: null, cdn: new Cdn(root, { servers: [], cache: false }),
+    verbose: false,
+  });
+  const one = serve({ fetch: app.fetch, port: 0 });
+  await new Promise((r) => one.once("listening", r));
+  const at = `http://127.0.0.1:${(one.address() as AddressInfo).port}`;
+
+  const secret = (handleAction("getOrCreatePlayerId", { player_id: "sess" }, {},
+    { store: own, gameConfig: null }) as Record<string, string>)["s"]!;
+  const pid = md5("sess");
+  const send = (session: string, data: unknown[]) => fetch(`${at}/tapservice/api/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: encodeRequest({ player_id: pid, session, data }),
+  });
+
+  try {
+    // Nothing bound yet, so the save still lands -- as it must for a player
+    // who has not logged in since the check arrived.
+    assert.equal((await send("mine", [["saveV3", "p:junk"]])).status, 200);
+
+    await send("mine", [["login", { sk: secret, fbt: "" }]]);
+    assert.equal(own.users.get(pid)?.session, "mine");
+    assert.equal((await send("mine", [["saveV3", "p:junk"]])).status, 200);
+    assert.equal((await send("mine", [["getGameStatePB", {}]])).status, 200);
+
+    // Same player_id, a session no login ever proved.
+    assert.equal((await send("stolen", [["saveV3", "p:junk"]])).status, 403);
+    assert.equal((await send("stolen", [["getGameStatePB", {}]])).status, 403);
+    assert.equal((await send("", [["saveV3", "p:junk"]])).status, 403);
+  } finally {
+    one.close();
+  }
+});
+
 test("the auth block's salt is checked, and saveV3's version string is not", async (t) => {
   const warn = t.mock.method(console, "warn", () => {});
   // A junk save warns on its own; only the salt lines matter here.

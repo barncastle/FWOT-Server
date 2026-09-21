@@ -97,12 +97,23 @@ export function createApp(deps: AppDeps): Hono {
       if (saltsBad.some((b) => !b.endsWith(":expired"))) return c.text("", 403);
     }
 
-    // The save rides in this same batch, so a bad login refuses all of it.
+    // The save rides in this same batch, so a bad login refuses all of it. A
+    // good one binds the session the calls below are checked against.
+    const session = typeof envelope?.["session"] === "string" ? envelope["session"] : "";
     for (const [name, params] of calls) {
-      if (name === "login" && !loginOk(params, String(playerId), deps.store)) {
+      if (name !== "login") continue;
+      if (!loginOk(params, String(playerId), deps.store)) {
         console.warn(`[/tapservice/api/] login REFUSED for ${String(playerId)}`);
         return c.text("", 403);
       }
+      deps.store.bindSession(String(playerId), session);
+    }
+
+    // saveV3 and getGameStatePB carry no credential, so they need a proved session.
+    if (calls.some(([name]) => name === "saveV3" || name === "getGameStatePB")
+      && !deps.store.sessionKnown(String(playerId), session)) {
+      console.warn(`[/tapservice/api/] save REFUSED for ${String(playerId)}`);
+      return c.text("", 403);
     }
 
     // An element is whatever its action returns -- an object, an ARRAY
