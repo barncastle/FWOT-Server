@@ -23,7 +23,7 @@ const TABLE: { name: string; keys: string[] | null }[] = [
   { name: "getOrCreatePlayerIdAndSalt", keys: ["salt", "signed_salt", "success"] },
   { name: "getOrCreatePlayerId", keys: ["community_id", "env", "human_id", "player_id", "s", "success"] },
   { name: "login", keys: ["device_flags"] },
-  { name: "getGameStatePB", keys: ["initial", "save_version", "saved_game_pbuf", "time_slept"] },
+  { name: "getGameStatePB", keys: ["save_version", "saved_game_pbuf", "time_slept"] },
   { name: "saveV3", keys: ["success"] },
   { name: "getTransactionSummary", keys: ["Currency"] },
   { name: "getContentPackListV2", keys: ["content_packs", "success"] },
@@ -109,22 +109,22 @@ test("a salt we minted verifies, and a tampered or stale one does not", () => {
   assert.equal(checkSalt(signed, c.store.secret, ts + 25 * 60 * 60), "expired");
 });
 
-test("getGameStatePB values are strings, and a new player is initial True", () => {
+test("getGameStatePB returns strings, and none of the keys the client ignores", () => {
   const out = handleAction("getGameStatePB", ENV, {}, ctx()) as Record<string, string>;
   for (const v of Object.values(out)) assert.equal(typeof v, "string");
-  assert.equal(out["initial"], "True");
   assert.equal(out["time_slept"], "0");
   assert.equal(out["save_version"], "1.0");
+  assert.equal(out["initial"], undefined);
   assert.equal(out["cks"], undefined);
 });
 
-test("an existing player gets initial False plus the cks of the raw save", () => {
+test("an existing player gets their own save back byte for byte", () => {
   const c = ctx();
   const raw = Buffer.from("a saved town");
-  c.store.storeSave("abc123", deflateSync(raw).toString("base64"));
+  const wire = deflateSync(raw).toString("base64");
+  c.store.storeSave("abc123", wire);
   const out = handleAction("getGameStatePB", ENV, {}, c) as Record<string, string>;
-  assert.equal(out["initial"], "False");
-  assert.equal(out["cks"], md5(raw));
+  assert.equal(out["saved_game_pbuf"], wire);
   assert.deepEqual(decodePbuf(out["saved_game_pbuf"]!), raw);
 });
 
@@ -133,7 +133,7 @@ test("saveV3 takes its blob as a bare p:-tagged string parameter", () => {
   const raw = Buffer.from("town state");
   const blob = "p:" + deflateSync(raw).toString("base64");
   assert.deepEqual(handleAction("saveV3", ENV, blob, c), { success: true });
-  assert.deepEqual(c.store.loadSave("abc123"), raw);
+  assert.deepEqual(decodePbuf(c.store.loadSave("abc123")!), raw);
 });
 
 test("a rejected saveV3 still answers success and keeps the good save", () => {
@@ -141,7 +141,7 @@ test("a rejected saveV3 still answers success and keeps the good save", () => {
   const raw = Buffer.from("good");
   handleAction("saveV3", ENV, "p:" + deflateSync(raw).toString("base64"), c);
   assert.deepEqual(handleAction("saveV3", ENV, "p:garbage", c), { success: true });
-  assert.deepEqual(c.store.loadSave("abc123"), raw);
+  assert.deepEqual(decodePbuf(c.store.loadSave("abc123")!), raw);
 });
 
 test("the config actions use the injected set when there is one", () => {
@@ -173,12 +173,12 @@ test("saveV3 strips a tag longer than four characters", () => {
   const raw = Buffer.from("tagged town");
   const body = deflateSync(raw).toString("base64");
   assert.deepEqual(handleAction("saveV3", ENV, "save:" + body, c), { success: true });
-  assert.deepEqual(c.store.loadSave("abc123"), raw);
+  assert.deepEqual(decodePbuf(c.store.loadSave("abc123")!), raw);
 });
 
 test("saveV3 accepts an untagged blob unchanged", () => {
   const c = ctx();
   const raw = Buffer.from("untagged");
   handleAction("saveV3", ENV, deflateSync(raw).toString("base64"), c);
-  assert.deepEqual(c.store.loadSave("abc123"), raw);
+  assert.deepEqual(decodePbuf(c.store.loadSave("abc123")!), raw);
 });

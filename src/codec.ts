@@ -106,11 +106,6 @@ export function decodePbuf(text: string): Buffer {
   return inflateSync(Buffer.from(text, "base64"));
 }
 
-/** The `cks` the client tracks: md5 of the inflated protobuf bytes. */
-export function saveChecksum(inflated: Buffer): string {
-  return md5(inflated);
-}
-
 /** Reproduce EtagUtils.etagForData: S3-style, multipart above 8 MiB. */
 export function etagFor(data: Buffer): string {
   if (data.length <= ETAG_CHUNK) return `"${md5(data)}"`;

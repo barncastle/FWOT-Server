@@ -6,7 +6,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { deflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
 import { Store } from "../src/store.js";
 
 function root(): string {
@@ -19,7 +19,7 @@ test("a save round-trips through the store", () => {
   const dir = root();
   const store = new Store(dir);
   assert.equal(store.storeSave("p1", blob("hello")), true);
-  assert.deepEqual(store.loadSave("p1"), Buffer.from("hello"));
+  assert.equal(store.loadSave("p1"), blob("hello"));
   assert.equal(store.loadSave("p2"), null);
 });
 
@@ -28,7 +28,7 @@ test("a corrupt blob is rejected and the previous save survives", () => {
   const store = new Store(dir);
   store.storeSave("p1", blob("good"));
   assert.equal(store.storeSave("p1", "not base64 zlib at all"), false);
-  assert.deepEqual(store.loadSave("p1"), Buffer.from("good"));
+  assert.equal(store.loadSave("p1"), blob("good"));
 });
 
 test("an empty inflated save is rejected", () => {
@@ -43,7 +43,7 @@ test("history prunes to the newest 10", () => {
   for (let i = 0; i < 13; i++) store.storeSave("p1", blob(`save ${i}`));
   const files = readdirSync(join(dir, "data", "saves", "p1"));
   assert.equal(files.length, 10);
-  assert.deepEqual(store.loadSave("p1"), Buffer.from("save 12"));
+  assert.equal(store.loadSave("p1"), blob("save 12"));
 });
 
 test("the users table is written atomically and reloaded on restart", () => {
@@ -64,7 +64,7 @@ test("the users table is written atomically and reloaded on restart", () => {
 
   const reopened = new Store(dir);
   assert.equal(reopened.users.get("p1")!.saveId, onDisk.users["p1"]!.saveId);
-  assert.deepEqual(reopened.loadSave("p1"), Buffer.from("state"));
+  assert.equal(reopened.loadSave("p1"), blob("state"));
 });
 
 test("flush writes a change that the debounce has not fired for yet", () => {
@@ -91,9 +91,9 @@ test("the new-player template is re-read when the file changes", () => {
   mkdirSync(join(dir, "data", "saves"), { recursive: true });
   const path = join(dir, "data", "saves", "default_save.pb");
   writeFileSync(path, Buffer.from("first"));
-  assert.deepEqual(store.newPlayerTemplate(), Buffer.from("first"));
+  assert.equal(store.newPlayerTemplate(), blob("first"));
   writeFileSync(path, Buffer.from("second!"));
-  assert.deepEqual(store.newPlayerTemplate(), Buffer.from("second!"));
+  assert.equal(store.newPlayerTemplate(), blob("second!"));
 });
 
 test("a traversing player_id cannot escape the save tree", () => {
@@ -107,7 +107,7 @@ test("a traversing player_id cannot escape the save tree", () => {
   for (const name of readdirSync(join(dir, "data", "saves"))) {
     assert.match(name, /^[A-Za-z0-9_-]{1,64}$/);
   }
-  assert.deepEqual(store.loadSave(".."), Buffer.from("escape"));
+  assert.equal(store.loadSave(".."), blob("escape"));
 });
 
 test("ids differing only in unsafe characters get separate directories", () => {
@@ -116,8 +116,8 @@ test("ids differing only in unsafe characters get separate directories", () => {
   store.storeSave("a b", blob("first"));
   store.storeSave("a_b", blob("second"));
   assert.equal(readdirSync(join(dir, "data", "saves")).length, 2);
-  assert.deepEqual(store.loadSave("a b"), Buffer.from("first"));
-  assert.deepEqual(store.loadSave("a_b"), Buffer.from("second"));
+  assert.equal(store.loadSave("a b"), blob("first"));
+  assert.equal(store.loadSave("a_b"), blob("second"));
 });
 
 test("a hex player id stays readable on disk", () => {
@@ -130,7 +130,7 @@ test("a hex player id stays readable on disk", () => {
 test("an over-long id is stored, not thrown", () => {
   const store = new Store(root());
   assert.equal(store.storeSave("A".repeat(4096), blob("long")), true);
-  assert.deepEqual(store.loadSave("A".repeat(4096)), Buffer.from("long"));
+  assert.equal(store.loadSave("A".repeat(4096)), blob("long"));
 });
 
 test("a zlib bomb is refused during inflation, not after", () => {
@@ -145,7 +145,8 @@ test("a save of exactly the cap is still accepted", () => {
   const store = new Store(root());
   const atCap = deflateSync(Buffer.alloc(1024 * 1024, 7)).toString("base64");
   assert.equal(store.storeSave("p1", atCap), true);
-  assert.equal(store.loadSave("p1")!.length, 1024 * 1024);
+  assert.equal(inflateSync(Buffer.from(store.loadSave("p1")!, "base64")).length,
+    1024 * 1024);
 });
 
 test("an unreadable users.json starts empty instead of throwing", () => {
@@ -172,8 +173,8 @@ test("prune never deletes the save the user record points at", () => {
 
   store.storeSave("p1", blob("live"));
   const saveId = store.users.get("p1")!.saveId!;
-  assert.ok(existsSync(join(saveDir, `${saveId}.pb`)), "the live save survived");
-  assert.deepEqual(store.loadSave("p1"), Buffer.from("live"));
+  assert.ok(existsSync(join(saveDir, `${saveId}.b64`)), "the live save survived");
+  assert.equal(store.loadSave("p1"), blob("live"));
 });
 
 test("the bound session is replaced by the newest login", () => {

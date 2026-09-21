@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   checksum, decodePbuf, decodeRequest, encodePbuf, encodeRequest, etagFor,
-  percentEncode, PREFIX_KEY, saveChecksum, SUFFIX_KEY,
+  percentEncode, PREFIX_KEY, SUFFIX_KEY,
 } from "../src/codec.js";
 
 interface Vectors {
@@ -52,11 +52,10 @@ test("a tampered body fails the checksum but still decodes", () => {
   assert.deepEqual(envelope, v.encodeRequest.envelope);
 });
 
-test("pbuf round-trips and matches the reference cks", () => {
+test("pbuf round-trips against the reference vector", () => {
   const raw = Buffer.from(v.pbuf.rawHex, "hex");
   assert.deepEqual(decodePbuf(encodePbuf(raw)), raw);
   assert.deepEqual(decodePbuf(v.pbuf.wire), raw);
-  assert.equal(saveChecksum(raw), v.pbuf.cks);
 });
 
 test("a p:-tagged blob decodes once the tag is stripped", () => {

@@ -11,12 +11,13 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { inflateSync } from "node:zlib";
-import { md5 } from "./codec.js";
+import { encodePbuf, md5 } from "./codec.js";
 
 const USERS_FILE = "data/users.json";
 const SECRET_FILE = "data/secret";
 const SAVES_DIR = "data/saves";
 const TEMPLATE_FILE = "data/saves/default_save.pb";
+const SAVE_EXT = ".b64";          // saves are kept in the wire form
 const SAVE_HISTORY = 10;          // newest N kept per user
 const SAVE_CAP = 1024 * 1024;     // 1 MiB inflated
 const WRITE_DEBOUNCE_MS = 1000;
@@ -75,7 +76,7 @@ export class Store {
   readonly secret: string;
   private timer: NodeJS.Timeout | null = null;
   private counter = 0;
-  private template: Buffer = Buffer.alloc(0);
+  private template = "";
   private templateStamp = "";
 
   constructor(private readonly root: string) {
@@ -135,33 +136,36 @@ export class Store {
 
   /**
    * The new-player blob, re-read whenever the file on disk changes. Loading it
-   * once at startup silently served stale bytes to every rebuilt save.
+   * once at startup silently served stale bytes to every rebuilt save. It is
+   * the only save kept as raw protobuf, so it is encoded here, not per request.
    */
-  newPlayerTemplate(): Buffer {
+  newPlayerTemplate(): string {
     const path = join(this.root, TEMPLATE_FILE);
     if (!existsSync(path)) return this.template;
     const st = statSync(path);
     const stamp = `${st.mtimeMs}:${st.size}`;
     if (stamp !== this.templateStamp) {
-      this.template = readFileSync(path);
+      this.template = encodePbuf(readFileSync(path));
       this.templateStamp = stamp;
       console.log(`  initial save reloaded: ${TEMPLATE_FILE} (${st.size} bytes)`);
     }
     return this.template;
   }
 
-  /** The user's current save, or null if they have none. */
-  loadSave(userId: string): Buffer | null {
+  /** The user's current save in wire form, or null if they have none. */
+  loadSave(userId: string): string | null {
     const saveId = this.users.get(userId)?.saveId;
     if (!saveId) return null;
     const path = this.savePath(userId, saveId);
-    return existsSync(path) ? readFileSync(path) : null;
+    return existsSync(path) ? readFileSync(path, "utf8") : null;
   }
 
   /**
    * Validate then persist one saveV3 body (the base64 zlib blob, tag already
-   * stripped). A rejected save leaves the previous one current; the caller
-   * still answers success, because the client's retry behaviour is untested.
+   * stripped). It is stored as it arrives and served back untouched; inflating
+   * is only how it is checked. A rejected save leaves the previous one current,
+   * and the caller still answers success: a false one puts a save-error modal
+   * in front of the player.
    */
   storeSave(userId: string, body: string): boolean {
     let raw: Buffer;
@@ -183,7 +187,7 @@ export class Store {
     // the replies to every other action in the same POST.
     const saveId = saveStamp(this.counter++);
     try {
-      writeAtomic(this.savePath(userId, saveId), raw);
+      writeAtomic(this.savePath(userId, saveId), body);
     } catch (err) {
       console.warn(`    ! could not write save for ${userId}: ${err}`);
       return false;
@@ -199,7 +203,7 @@ export class Store {
     } catch (err) {
       console.warn(`    ! could not prune history for ${userId}: ${err}`);
     }
-    console.log(`    saved ${raw.length} bytes for player ${userId} (${saveId})`);
+    console.log(`    saved ${body.length} bytes for player ${userId} (${saveId})`);
     return true;
   }
 
@@ -214,7 +218,7 @@ export class Store {
   }
 
   private savePath(userId: string, saveId: string): string {
-    return join(this.root, SAVES_DIR, safeId(userId), `${saveId}.pb`);
+    return join(this.root, SAVES_DIR, safeId(userId), `${saveId}${SAVE_EXT}`);
   }
 
   private prune(userId: string): void {
@@ -223,12 +227,12 @@ export class Store {
     // clock stepped backwards makes an older save sort newest, either of which
     // would put the live save at the head of the delete list.
     const files = readdirSync(dir)
-      .filter((f) => f.endsWith(".pb"))
+      .filter((f) => f.endsWith(SAVE_EXT))
       .map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))
       .sort((a, b) => a.mtime - b.mtime || a.name.localeCompare(b.name));
     const current = this.users.get(userId)?.saveId;
     for (const f of files.slice(0, Math.max(0, files.length - SAVE_HISTORY))) {
-      if (current && f.name === `${current}.pb`) continue;   // never the live save
+      if (current && f.name === `${current}${SAVE_EXT}`) continue;   // never the live save
       rmSync(join(dir, f.name), { force: true });
     }
   }

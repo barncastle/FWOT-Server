@@ -3,7 +3,7 @@
  * parses -- do not "improve" them.
  */
 import { createHmac } from "node:crypto";
-import { encodePbuf, md5, saveChecksum } from "./codec.js";
+import { md5 } from "./codec.js";
 import type { Store } from "./store.js";
 
 /**
@@ -128,25 +128,11 @@ export function handleAction(
   }
 
   if (name === "getGameStatePB") {
-    const raw = ctx.store.loadSave(playerId);
-    // Reply for a brand-new player:
-    //   {"saved_game_pbuf": "...", "time_slept": "0",
-    //    "save_version": "1.0", "initial": "True"}
-    // Note the values are STRINGS, and `initial` is what tells the client this
-    // is a fresh player to be built from scratch -- without it the player
-    // comes up with no towns at all ("0 towns" in the client log).
-    const payload: Record<string, string> = { time_slept: "0", save_version: "1.0" };
-    if (raw === null) {
-      // The client parses saved_game_pbuf whether it is empty or absent, so an
-      // initial load still needs a real blob, even for a brand new player.
-      payload["initial"] = "True";
-      payload["saved_game_pbuf"] = encodePbuf(ctx.store.newPlayerTemplate());
-    } else {
-      payload["initial"] = "False";
-      payload["saved_game_pbuf"] = encodePbuf(raw);
-      payload["cks"] = saveChecksum(raw);
-    }
-    return payload;
+    return {
+      saved_game_pbuf: ctx.store.loadSave(playerId) ?? ctx.store.newPlayerTemplate(),
+      time_slept: "0",
+      save_version: "1.0",
+    };
   }
 
   if (name === "saveV3") {
@@ -165,8 +151,8 @@ export function handleAction(
       const tag = blob.indexOf(":");
       ctx.store.storeSave(playerId, tag >= 0 ? blob.slice(tag + 1) : blob);
     }
-    // The reply is {"success": true} -- not save_ok. A rejected
-    // blob answers the same, because the client's failure path is untested.
+    // The reply is {"success": true} -- not save_ok. A rejected blob answers
+    // the same: a false success puts a save-error modal in front of the player.
     return { success: true };
   }
 
