@@ -82,8 +82,8 @@ export function createApp(deps: AppDeps): Hono {
     const playerId = envelope?.["player_id"];
     if (typeof playerId === "string" && playerId) deps.store.touch(playerId, ip);
 
-    // A forged salt is refused. An expired one only warns: no real client has
-    // held one long enough to reach the TTL, so that branch is still untested.
+    // A salt is only ever presented once, in the launch batch seconds after it
+    // was minted, so any bad one is refused -- stale included.
     let saltsOk = 0;
     const saltsBad: string[] = [];
     for (const [name, , salt] of calls) {
@@ -94,7 +94,7 @@ export function createApp(deps: AppDeps): Hono {
     }
     if (saltsBad.length > 0) {
       console.warn(`[/tapservice/api/] salt ${saltsBad.join(", ")}`);
-      if (saltsBad.some((b) => !b.endsWith(":expired"))) return c.text("", 403);
+      return c.text("", 403);
     }
 
     // The save rides in this same batch, so a bad login refuses all of it. A

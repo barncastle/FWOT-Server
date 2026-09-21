@@ -144,14 +144,18 @@ test("the auth block's salt is checked, and saveV3's version string is not", asy
   assert.equal(forged.status, 403);
   assert.match(salts()[0]!, /salt config:bad signature/);
 
-  // Ours, but stale: warned about and still served, until the TTL is tested.
+  // Ours, but long stale: a client only ever presents a salt it just fetched.
   const token = JSON.stringify([Date.now() / 1000 - 48 * 60 * 60, "x".repeat(32)]);
   const stale = `${token}.${createHmac("sha1", store.secret).update(token).digest("base64url")}`;
-  const old = await post({
-    player_id: "p1",
-    data: [["config", {}, { salt: stale, signature: "" }]],
+  const old = await fetch(`${base}/tapservice/api/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: encodeRequest({
+      player_id: "p1",
+      data: [["config", {}, { salt: stale, signature: "" }]],
+    }),
   });
-  assert.equal(old.res.status, 200);
+  assert.equal(old.status, 403);
   assert.match(salts()[1]!, /salt config:expired/);
 });
 
